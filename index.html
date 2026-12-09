@@ -86,7 +86,7 @@ h2{font-size:19px;margin:4px 0}
     <button class="icon" id="libMenu" aria-label="匯入與備份">⋯</button></div>
   <div id="libList" style="display:flex;flex-direction:column;gap:12px"></div>
   <button class="pri" id="addBtn" style="padding:18px;font-size:19px">＋ 新增一段演講</button>
-  <div class="mut" style="text-align:center;margin-top:6px">版本 2026-12-09d・可刪除、合併字卡</div>
+  <div class="mut" style="text-align:center;margin-top:6px">版本 2026-12-09e・整句移動切點</div>
 </section>
 
 <!-- 新增 -->
@@ -136,9 +136,10 @@ h2{font-size:19px;margin:4px 0}
   </div>
   <button id="adjBtn" class="mini" style="align-self:center">調整這句的切點</button>
   <div class="adj hide" id="adj">
-    <div class="mut">聲音沒切準時用。每按一次移動 0.1 秒，「快」是 0.5 秒。</div>
+    <div class="mut">聲音整段錯開時，先用「整句」往前或往後移；再用開始、結束微調。每次移動後會自動試聽。</div>
     <div class="r"><b>開始</b><button data-adj="s,-0.5">−快</button><button data-adj="s,-0.1">−</button><span id="aS"></span><button data-adj="s,0.1">＋</button><button data-adj="s,0.5">＋快</button></div>
     <div class="r"><b>結束</b><button data-adj="e,-0.5">−快</button><button data-adj="e,-0.1">−</button><span id="aE"></span><button data-adj="e,0.1">＋</button><button data-adj="e,0.5">＋快</button></div>
+    <div class="r"><b>整句</b><button data-shift="-1">◀ 往前 1 秒</button><button data-shift="-0.3">◀ 0.3</button><button data-shift="0.3">0.3 ▶</button><button data-shift="1">往後 1 秒 ▶</button></div>
     <label class="chk"><input type="checkbox" id="aLink" checked> 前後句的切點一起移動</label>
     <div class="row"><button class="pri" id="aTry">試聽這句</button><button id="aTail">只聽結尾 1 秒</button></div>
   </div>
@@ -386,6 +387,11 @@ document.querySelectorAll('[data-adj]').forEach(b=>b.onclick=()=>{
   if(w==='s'){it.s=Math.max(0,Math.min(it.e-0.2,+(it.s+d).toFixed(2)));if(link&&i>0)L[i-1].e=Math.max(L[i-1].s+0.2,+(L[i-1].e+d).toFixed(2))}
   else{it.e=Math.min(SP.dur||1e9,Math.max(it.s+0.2,+(it.e+d).toFixed(2)));if(link&&i<L.length-1)L[i+1].s=Math.min(L[i+1].e-0.2,+(L[i+1].s+d).toFixed(2))}
   save();render()});
+document.querySelectorAll('[data-shift]').forEach(bt=>bt.onclick=()=>{
+  const d=+bt.dataset.shift,i=curIdx(),it=cur(),L=SP.sentences,link=$('aLink').checked,max=SP.dur||1e9;
+  const len=it.e-it.s;it.s=Math.max(0,Math.min(max-len,+(it.s+d).toFixed(2)));it.e=+(it.s+len).toFixed(2);
+  if(link){if(i>0)L[i-1].e=Math.max(L[i-1].s+0.2,Math.min(L[i-1].e,it.s));if(i<L.length-1)L[i+1].s=Math.min(L[i+1].e-0.2,Math.max(L[i+1].s,it.e))}
+  save();render();playing=false;playSeg(true)});
 $('aTry').onclick=()=>{playing=false;render();playSeg(true)};
 $('aTail').onclick=()=>{playing=false;render();playSeg(true,true)};
 $('editBtn').onclick=()=>{const it=cur();sheet(`<h2>編輯這句的文字</h2>
