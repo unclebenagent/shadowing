@@ -190,98 +190,121 @@ $('libMenu').onclick=()=>sheet(`<h2>備份</h2><div class="mut">資料存在這�
 
 /* ---------- sentence splitting ---------- */
 const ABBR=/\b(?:Mr|Mrs|Ms|Dr|Prof|Sr|Jr|St|Mt|vs|etc|Inc|Ltd|Co|No|Gen|Adm|Lt|Col|Sgt|Capt|Gov|Sen|Rep|Rev|Fig|U\.S|U\.K|e\.g|i\.e|a\.m|p\.m)\.$/i;
+const TS=/^\s*(?:[^\n:]{0,40}:\s*)?[\(\[]?(\d{1,2}):(\d{2})(?::(\d{2}))?[\)\]]?\s*$/;
 function cleanText(t){return t.replace(/\[[^\]]{0,40}\]/g,' ').replace(/\((?:applause|laughter|laughs|music|cheers?|cheering|audience[^)]*|inaudible|crosstalk)[^)]{0,30}\)/gi,' ')}
-function splitSentences(t,byLine){
+function splitPara(t,byLine){
   t=cleanText(t);
-  if(byLine)return t.split(/\n+/).map(x=>x.replace(/\s+/g,' ').trim()).filter(Boolean);
+  if(byLine)return t.split(/\n+/).map(x=>x.replace(/\s+/g,' ').trim()).filter(x=>/[A-Za-z0-9]/.test(x));
   t=t.replace(/\s+/g,' ').trim();const out=[];
   const re=/[^.!?…]+(?:[.!?…]+["”’'\)\]]*|$)/g;let m;
   while((m=re.exec(t))){const p=m[0].trim();if(!p)continue;
     const prev=out[out.length-1];
-    if(prev&&(ABBR.test(prev)||/^[a-z,;:]/.test(p)||/\d\.$/.test(prev)&&/^\d/.test(p)))out[out.length-1]=prev+' '+p;else out.push(p)}
+    if(prev&&(ABBR.test(prev)||/^[a-z,;:]/.test(p)||/\d\.$/.test(prev)&&/^\d/.test(p)))out[out.length-1]=prev+(/\.$/.test(prev)&&/^[a-z]{2,4}\b/.test(p)&&!/\s/.test(prev.slice(-4))?'':' ')+p;else out.push(p)}
   return out.filter(x=>/[A-Za-z0-9]/.test(x));
 }
+/* 逐字稿若有時間標記（例如「Speaker: (01:23)」或單獨一行 01:23），拿來當定位點 */
+function parseTranscript(t,byLine){
+  const lines=t.split(/\r?\n/);const paras=[];let cur={t:null,text:[]};let found=false;
+  for(const ln of lines){const m=ln.match(TS);
+    if(m){found=true;if(cur.text.join('').trim())paras.push(cur);
+      const sec=m[3]!=null?(+m[1])*3600+(+m[2])*60+(+m[3]):(+m[1])*60+(+m[2]);cur={t:sec,text:[]}}
+    else cur.text.push(ln)}
+  if(cur.text.join('').trim())paras.push(cur);
+  const sents=[],anchors=[];
+  for(const p of paras){const s=splitPara(p.text.join('\n'),byLine);if(!s.length)continue;
+    if(found&&p.t!=null)anchors.push({i:sents.length,t:p.t});sents.push(...s)}
+  return {sents,anchors};
+}
+function splitSentences(t,byLine){return parseTranscript(t,byLine).sents}
 
-/* ---------- audio analysis & alignment ---------- */
-async function analyze(blob){
+/* ---------- audio analysis ---------- */
+function fft(re,im){const n=re.length;for(let i=1,j=0;i<n;i++){let b=n>>1;for(;j&b;b>>=1)j^=b;j^=b;if(i<j){[re[i],re[j]]=[re[j],re[i]];[im[i],im[j]]=[im[j],im[i]]}}
+  for(let len=2;len<=n;len<<=1){const a=-2*Math.PI/len,wr=Math.cos(a),wi=Math.sin(a);
+    for(let i=0;i<n;i+=len){let cr=1,ci=0;for(let j=0;j<len/2;j++){const k=i+j,l=k+len/2;const tr=re[l]*cr-im[l]*ci,ti=re[l]*ci+im[l]*cr;
+      re[l]=re[k]-tr;im[l]=im[k]-ti;re[k]+=tr;im[k]+=ti;const t=cr*wr-ci*wi;ci=cr*wi+ci*wr;cr=t}}}}
+function pct(arr,p){const a=Float32Array.from(arr).sort();return a[Math.min(a.length-1,Math.floor(p*a.length))]}
+async function analyze(blob,onProg){
   const AC=window.AudioContext||window.webkitAudioContext;const ctx=new AC();
   const ab=await blob.arrayBuffer();
   const buf=await new Promise((ok,no)=>{const p=ctx.decodeAudioData(ab,ok,no);if(p&&p.then)p.then(ok,no)});
   try{ctx.close()}catch(e){}
-  const sr=buf.sampleRate,hop=Math.round(sr*0.01),n=Math.floor(buf.length/hop);
-  const chs=[];for(let c=0;c<Math.min(2,buf.numberOfChannels);c++)chs.push(buf.getChannelData(c));
-  const db=new Float32Array(n);
-  for(let i=0;i<n;i++){let s=0;const o=i*hop;for(const ch of chs)for(let j=0;j<hop;j++){const v=ch[o+j];s+=v*v}
-    db[i]=10*Math.log10(s/(hop*chs.length)+1e-12)}
-  return {db,dur:buf.duration};
+  const SR=16000;const OC=window.OfflineAudioContext||window.webkitOfflineAudioContext;
+  const oc=new OC(1,Math.ceil(buf.duration*SR),SR);const src=oc.createBufferSource();src.buffer=buf;src.connect(oc.destination);src.start();
+  const x=(await oc.startRendering()).getChannelData(0);
+  const hop=160,W=512,n=Math.max(0,Math.floor((x.length-W)/hop));
+  const han=new Float32Array(W);for(let i=0;i<W;i++)han[i]=0.5-0.5*Math.cos(2*Math.PI*i/(W-1));
+  const k0=10,k1=128,nb=k1-k0+1;const db=new Float32Array(n),fl=new Float32Array(n);
+  const re=new Float64Array(W),im=new Float64Array(W);
+  for(let f=0;f<n;f++){const o=f*hop;for(let i=0;i<W;i++){re[i]=x[o+i]*han[i];im[i]=0}fft(re,im);
+    let s=0,ls=0;for(let k=k0;k<=k1;k++){const P=re[k]*re[k]+im[k]*im[k]+1e-12;s+=P;ls+=Math.log(P)}
+    db[f]=10*Math.log10(s/W+1e-12);fl[f]=Math.exp(ls/nb)/(s/nb);
+    if(f%4000===0){onProg&&onProg(f/n);await new Promise(r=>setTimeout(r,0))}}
+  const sm=(a)=>{const o=new Float32Array(a.length);for(let i=0;i<a.length;i++){let s=0,c=0;for(let k=-2;k<=2;k++){const j=i+k;if(j>=0&&j<a.length){s+=a[j];c++}}o[i]=s/c}return o};
+  const d=sm(db),F=sm(fl);
+  const live=d.filter(v=>v>-90);const base=live.length>200?live:d;const lo=pct(base,0.10),hi=pct(base,0.99);const thr=lo+0.30*(hi-lo);
+  const act=new Uint8Array(n);for(let i=0;i<n;i++)act[i]=(d[i]>thr&&F[i]<0.14)?1:0;
+  // pmask：把 80ms 以內的小空隙補起來，只留下真正的停頓
+  const pm=Uint8Array.from(act);for(let i=0;i<n;){if(!pm[i]){let j=i;while(j<n&&!pm[j])j++;if(j-i<8&&i>0)pm.fill(1,i,j);i=j}else i++}
+  return {act,pm,n,dur:buf.duration};
 }
-function pct(arr,p){const a=Array.from(arr).sort((x,y)=>x-y);return a[Math.min(a.length-1,Math.floor(p*a.length))]}
-function align(an,sents){
-  const {db,dur}=an,n=db.length,N=sents.length;
-  // smooth
-  const sm=new Float32Array(n);for(let i=0;i<n;i++){let s=0,c=0;for(let k=-2;k<=2;k++){const j=i+k;if(j>=0&&j<n){s+=db[j];c++}}sm[i]=s/c}
-  const live=sm.filter(v=>v>-90);const base=live.length>200?live:sm;const floor=pct(base,0.08),peak=pct(base,0.98);
-  let speechThr=floor+Math.max(8,(peak-floor)*0.35);
-  let first=0;while(first<n&&sm[first]<speechThr)first++;let last=n-1;while(last>0&&sm[last]<speechThr)last--;
-  if(first>=last){first=0;last=n-1}
-  const T0=first/100,T1=(last+1)/100;
-  const lens=sents.map(s=>s.replace(/[^A-Za-z0-9]/g,'').length+4);
-  const tot=lens.reduce((a,b)=>a+b,0);
-  if(N===1)return [[Math.max(0,T0-0.08),Math.min(dur,T1+0.15)]];
-  // candidate pauses with progressively looser thresholds
-  let cands=[];
-  for(const f of [0.30,0.40,0.50,0.60]){
-    const thr=floor+(peak-floor)*f;cands=[];let i=first;
-    while(i<=last){if(sm[i]<thr){let j=i;while(j<=last&&sm[j]<thr)j++;const L=(j-i)/100;
-        if(L>=0.12){let mi=i;for(let k=i;k<j;k++)if(sm[k]<sm[mi])mi=k;cands.push({a:i/100,b:j/100,m:(i+j)/200,len:L,depth:thr-sm[mi]})}i=j}else i++}
-    if(cands.length>=N*1.3)break}
-  const C=cands.length;
-  const exp=[];let cum=0;for(let k=0;k<N-1;k++){cum+=lens[k];exp.push(T0+(T1-T0)*cum/tot)}
-  const rate=(T1-T0)/tot;
-  const win=Math.max(4,(T1-T0)*0.12);
-  const segCost=(d,k)=>{const e=Math.max(0.25,lens[k]*rate);const r=Math.log(Math.max(0.05,d)/e);return 2.2*r*r};
-  const gapBonus=c=>Math.min(c.len,1.2)*1.4;
-  let ok=C>=N-1;
-  let cuts=null;
-  if(ok){
-    const INF=1e18;let prev=new Float64Array(C).fill(INF);const back=[];
-    const allowed=k=>{const a=[];for(let j=0;j<C;j++)if(Math.abs(cands[j].m-exp[k])<=win)a.push(j);return a};
-    let A=allowed(0);
-    for(const j of A)prev[j]=segCost(cands[j].m-T0,0)-gapBonus(cands[j]);
-    let prevA=A;
-    for(let k=1;k<N-1&&ok;k++){
-      const cur=new Float64Array(C).fill(INF);const bk=new Int32Array(C).fill(-1);const B=allowed(k);
-      for(const j of B){let best=INF,bi=-1;for(const i of prevA){if(i>=j||prev[i]>=INF)continue;const v=prev[i]+segCost(cands[j].m-cands[i].m,k);if(v<best){best=v;bi=i}}
-        if(bi>=0){cur[j]=best-gapBonus(cands[j]);bk[j]=bi}}
-      back.push(bk);prev=cur;prevA=B.filter(j=>cur[j]<INF);if(!prevA.length)ok=false}
-    if(ok){let best=1e18,bj=-1;for(const j of prevA){const v=prev[j]+segCost(T1-cands[j].m,N-1);if(v<best){best=v;bj=j}}
-      if(bj<0)ok=false;else{cuts=[bj];for(let k=back.length-1;k>=0;k--){bj=back[k][bj];cuts.unshift(bj)}}}
-  }
-  const bounds=[];
-  if(ok&&cuts&&cuts.length===N-1){
-    for(let k=0;k<N;k++){
-      const s=k===0?Math.max(0,T0-0.1):Math.max(cands[cuts[k-1]].m,cands[cuts[k-1]].b-0.12);
-      const e=k===N-1?Math.min(dur,T1+0.2):Math.min(cands[cuts[k]].m,cands[cuts[k]].a+0.18);
-      bounds.push([+s.toFixed(2),+e.toFixed(2)])}
-  }else{ // fallback: proportional
-    let p=T0;for(let k=0;k<N;k++){const q=k===N-1?T1:exp[k];bounds.push([+Math.max(0,p-0.05).toFixed(2),+Math.min(dur,q+0.1).toFixed(2)]);p=q}
-  }
-  return bounds;
+
+/* ---------- alignment ---------- */
+function tsyl(t){let n=0;for(const m of t.matchAll(/[A-Za-z']+|\d[\d,]*/g)){let w=m[0];if(/^\d/.test(w)){n+=3;continue}
+  w=w.toLowerCase().replace(/'/g,'');let g=(w.match(/[aeiouy]+/g)||[]).length;if(w.endsWith('e')&&!/(le|ee)$/.test(w)&&g>1)g--;n+=Math.max(1,g)}return Math.max(1,n)}
+function pauseRuns(pm,a,b,minF){const out=[];let i=a;while(i<b){if(!pm[i]){let j=i;while(j<b&&!pm[j])j++;if(j-i>=minF)out.push([i,j]);i=j}else i++}return out}
+function alignChunk(an,a,b,sents){
+  const {pm}=an,N=sents.length;const S=sents.map(tsyl);
+  let s0=a;while(s0<b&&!pm[s0])s0++;let s1=b;while(s1>s0&&!pm[s1-1])s1--;
+  if(s1-s0<10)s0=a,s1=b;
+  const cs=new Float64Array(s1-s0+1);for(let i=s0;i<s1;i++)cs[i-s0+1]=cs[i-s0]+an.act[i];
+  const A=(i,j)=>(cs[j-s0]-cs[i-s0])/100;const tot=Math.max(0.5,A(s0,s1));const Ssum=S.reduce((x,y)=>x+y,0);const rate=tot/Ssum;
+  const fb=()=>{const out=[];let c=0,p=s0;for(let k=0;k<N;k++){c+=S[k];const q=k===N-1?s1:Math.round(s0+(s1-s0)*c/Ssum);out.push([p/100,q/100]);p=q}return out};
+  if(N===1)return [[Math.max(a,s0-8)/100,Math.min(b,s1+15)/100]];
+  const P=pauseRuns(pm,s0,s1,12);const C=P.length;if(C<N-1)return fb();
+  const cum=P.map(([p,q])=>A(s0,(p+q)>>1));const gb=P.map(([p,q])=>0.9*Math.min((q-p)/100,1.5));
+  const exp=[];let c=0;for(let k=0;k<N-1;k++){c+=S[k];exp.push(c*rate)}
+  const sc=(k,d)=>{const e=Math.max(0.3,S[k]*rate);const r=Math.log(Math.max(0.15,d)/e);return 2.5*r*r};
+  const win=Math.max(6,0.2*tot);const INF=1e18;
+  const cand=k=>{const o=[];for(let j=0;j<C;j++)if(Math.abs(cum[j]-exp[k])<=win)o.push(j);return o};
+  let prev=new Float64Array(C).fill(INF);let pc=cand(0);for(const j of pc)prev[j]=sc(0,cum[j])-gb[j];pc=pc.filter(j=>prev[j]<INF);
+  const back=[];
+  for(let k=1;k<N-1;k++){const cur=new Float64Array(C).fill(INF),bk=new Int32Array(C).fill(-1);const cc=cand(k);
+    for(const j of cc){let best=INF,bi=-1;for(const i of pc){if(i>=j)break;const v=prev[i]+sc(k,cum[j]-cum[i]);if(v<best){best=v;bi=i}}if(bi>=0){cur[j]=best-gb[j];bk[j]=bi}}
+    back.push(bk);prev=cur;pc=cc.filter(j=>cur[j]<INF);if(!pc.length)return fb()}
+  let best=INF,bj=-1;for(const j of pc){const v=prev[j]+sc(N-1,tot-cum[j]);if(v<best){best=v;bj=j}}
+  if(bj<0)return fb();
+  const cuts=[bj];for(let k=back.length-1;k>=0;k--){bj=back[k][bj];cuts.unshift(bj)}
+  const out=[];let st=s0-8;
+  for(let k=0;k<N;k++){let en,nx;if(k<N-1){const [p,q]=P[cuts[k]];en=p+15;nx=q-8}else{en=s1+15;nx=0}
+    out.push([Math.max(a,st)/100,Math.min(b,en)/100]);st=nx}
+  return out;
+}
+function alignAll(an,sents,anchors){
+  const n=an.n;const bounds=[0];const starts=[0];
+  for(const an_ of (anchors||[]).filter(x=>x.i>0).sort((x,y)=>x.i-y.i)){
+    const lo=Math.max(bounds[bounds.length-1]+20,Math.round((an_.t-2)*100)),hi=Math.min(n-20,Math.round((an_.t+2)*100));if(lo>=hi)continue;
+    let best=null;for(const [p,q] of pauseRuns(an.pm,lo,hi,10))if(!best||q-p>best[1]-best[0])best=[p,q];
+    bounds.push(best?(best[0]+best[1])>>1:Math.round(an_.t*100));starts.push(an_.i)}
+  bounds.push(n);starts.push(sents.length);
+  const out=[];
+  for(let c=0;c<starts.length-1;c++){const ss=sents.slice(starts[c],starts[c+1]);if(!ss.length)continue;out.push(...alignChunk(an,bounds[c],bounds[c+1],ss))}
+  return out.map(([s,e])=>[+s.toFixed(2),+e.toFixed(2)]);
 }
 
 $('fGo').onclick=async()=>{
   const f=$('fAudio').files[0],en=$('fEn').value.trim();
   if(!f){$('fStatus').textContent='請先選擇音檔。';return}
   if(!en){$('fStatus').textContent='請貼上英文逐字稿。';return}
-  const sents=splitSentences(en,$('fLine').checked);
+  const {sents,anchors}=parseTranscript(en,$('fLine').checked);
+  if(!sents.length){$('fStatus').textContent='逐字稿裡找不到英文句子。';return}
   const zh=$('fZh').value.split(/\n+/).map(x=>x.trim()).filter(Boolean);
-  $('fGo').disabled=true;$('fStatus').textContent=`斷成 ${sents.length} 句，正在分析音檔…`;
+  $('fGo').disabled=true;$('fStatus').textContent=`斷成 ${sents.length} 句${anchors.length?`，找到 ${anchors.length} 個時間標記`:''}，正在分析音檔…`;
   try{
-    const an=await analyze(f);
+    const an=await analyze(f,p=>{$('fStatus').textContent=`斷成 ${sents.length} 句，分析音檔 ${Math.round(p*100)}%…`});
     $('fStatus').textContent='正在對齊句子和聲音…';await new Promise(r=>setTimeout(r,30));
-    const b=align(an,sents);
+    const b=alignAll(an,sents,anchors);
     const id='sp'+Date.now();
-    const sp={id,title:$('fTitle').value.trim()||f.name.replace(/\.[^.]+$/,''),created:Date.now(),updated:Date.now(),dur:an.dur,pos:0,
+    const sp={id,title:$('fTitle').value.trim()||f.name.replace(/\.[^.]+$/,''),created:Date.now(),updated:Date.now(),dur:an.dur,pos:0,anchors,
       sentences:sents.map((t,i)=>({en:t,zh:zh[i]||'',s:b[i][0],e:b[i][1],done:false}))};
     await putAudio(id,f);await putSpeech(sp);
     $('fStatus').textContent='';openSpeech(id,true);
@@ -386,7 +409,7 @@ $('setBtn').onclick=()=>{const segs=(arr,key,fmt)=>arr.map(v=>`<button data-k="$
   $('sUndone').onchange=e=>{S.undone=e.target.checked;saveS();const i=curIdx();buildOrder(i);render()};
   $('sReset').onclick=()=>{if(confirm('確定清除這段的背完紀錄？')){SP.sentences.forEach(x=>x.done=false);save();render();closeSheet()}};
   $('sRe').onclick=async()=>{if(!confirm('重新切句會蓋掉你手動調整過的切點，確定？'))return;stop();$('sRe').textContent='切句中…';
-    const an=await analyze(await getAudio(SP.id));const b=align(an,SP.sentences.map(x=>x.en));SP.sentences.forEach((x,i)=>{x.s=b[i][0];x.e=b[i][1]});save();closeSheet();render()};
+    const an=await analyze(await getAudio(SP.id));const b=alignAll(an,SP.sentences.map(x=>x.en),SP.anchors||[]);SP.sentences.forEach((x,i)=>{x.s=b[i][0];x.e=b[i][1]});save();closeSheet();render()};
   $('sDel').onclick=async()=>{if(!confirm(`確定刪除「${SP.title}」？音檔和紀錄都會刪掉。`))return;stop();await delSpeech(SP.id);SP=null;closeSheet();renderLib();show('vLib')};
   $('sClose').onclick=closeSheet})};
 
