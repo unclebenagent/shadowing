@@ -86,7 +86,7 @@ h2{font-size:19px;margin:4px 0}
     <button class="icon" id="libMenu" aria-label="匯入與備份">⋯</button></div>
   <div id="libList" style="display:flex;flex-direction:column;gap:12px"></div>
   <button class="pri" id="addBtn" style="padding:18px;font-size:19px">＋ 新增一段演講</button>
-  <div class="mut" style="text-align:center;margin-top:6px">版本 2026-12-09g・邊聽邊點</div>
+  <div class="mut" style="text-align:center;margin-top:6px">版本 2026-12-09h・單段匯出</div>
 </section>
 
 <!-- 新增 -->
@@ -194,7 +194,16 @@ $('libMenu').onclick=()=>sheet(`<h2>匯入與備份</h2>
   <a href="https://drive.google.com/drive/folders/1feeNssZl6u7UKoWBCmHu7zx3xTNhRVac" target="_blank" rel="noopener" style="display:block;text-align:center;padding:14px;border-radius:14px;background:var(--g2);color:var(--g);font-weight:700;text-decoration:none;font-size:17px">開啟 Google Drive 演講資料夾 ↗</a>
   <button class="pri" id="mImp">從檔案匯入演講</button>
   <hr style="border:0;border-top:1px solid var(--line);width:100%">
-  <button id="mExp">匯出全部（含音檔、背完紀錄）</button><button id="mClose">關閉</button>`,()=>{
+  <div style="font-weight:700;margin-top:4px">只匯出一段演講</div><div id="mOne" style="display:flex;flex-direction:column;gap:8px"></div>
+  <hr style="border:0;border-top:1px solid var(--line);width:100%">
+  <button id="mExp">匯出全部（含音檔、背完紀錄）</button><button id="mClose">關閉</button>`,async()=>{
+  const box=$('mOne'),list=(await getAll()).sort((a,b)=>(b.edited||0)-(a.edited||0)||b.updated-a.updated);
+  for(const sp of list){const b=document.createElement('button');b.style.textAlign='left';
+    const ed=sp.edited?new Date(sp.edited):null;
+    b.innerHTML='<span class="t"></span><br><span class="mut" style="font-size:14px">'+(ed?'✎ 調整過・'+(ed.getMonth()+1)+'/'+ed.getDate()+' '+String(ed.getHours()).padStart(2,'0')+':'+String(ed.getMinutes()).padStart(2,'0'):'沒有調整紀錄')+'</span>';
+    b.querySelector('.t').textContent=sp.title;
+    b.onclick=async()=>{b.disabled=true;b.querySelector('.t').textContent='打包中…';await downloadSpeeches([sp],safeName(sp.title));closeSheet();toast('已匯出。放回 Google Drive，其他裝置匯入後就是你調整過的版本。')};
+    box.appendChild(b)}
   $('mExp').onclick=exportAll;$('mImp').onclick=()=>$('impFile').click();$('mClose').onclick=closeSheet});
 
 /* ---------- sentence splitting ---------- */
@@ -336,7 +345,7 @@ function buildOrder(keepIdx){
 }
 const curIdx=()=>order[oi];
 function fixAnchors(i){if(!SP.anchors)return;SP.anchors=SP.anchors.map(x=>x.i>i?{...x,i:x.i-1}:x).filter((x,k,arr)=>k===0||x.i!==arr[k-1].i)}const cur=()=>SP.sentences[curIdx()];
-function save(){SP.updated=Date.now();SP.pos=curIdx();putSpeech(SP)}
+function save(ed){SP.updated=Date.now();if(ed)SP.edited=Date.now();SP.pos=curIdx();putSpeech(SP)}
 function render(){
   const it=cur(),i=curIdx(),n=SP.sentences.length;
   $('en').textContent=it.en;$('zh').textContent=it.zh||'（沒有中文，點 ✎ 可以補上）';
@@ -390,13 +399,13 @@ document.querySelectorAll('[data-adj]').forEach(b=>b.onclick=()=>{
   const [w,v]=b.dataset.adj.split(',');const i=curIdx(),it=cur(),d=+v,link=$('aLink').checked,L=SP.sentences;
   if(w==='s'){it.s=Math.max(0,Math.min(it.e-0.2,+(it.s+d).toFixed(2)));if(link&&i>0)L[i-1].e=Math.max(L[i-1].s+0.2,+(L[i-1].e+d).toFixed(2))}
   else{it.e=Math.min(SP.dur||1e9,Math.max(it.s+0.2,+(it.e+d).toFixed(2)));if(link&&i<L.length-1)L[i+1].s=Math.min(L[i+1].e-0.2,+(L[i+1].s+d).toFixed(2))}
-  save();render()});
+  save(1);render()});
 document.querySelectorAll('[data-shift]').forEach(bt=>bt.onclick=()=>{
   const d=+bt.dataset.shift,i=curIdx(),it=cur(),L=SP.sentences,link=$('aLink').checked,max=SP.dur||1e9;
   const len=it.e-it.s;it.s=Math.max(0,Math.min(max-len,+(it.s+d).toFixed(2)));it.e=+(it.s+len).toFixed(2);
   if($('aAfter').checked)for(let k=i+1;k<L.length;k++){L[k].s=Math.max(0,+(L[k].s+d).toFixed(2));L[k].e=Math.min(max,+(L[k].e+d).toFixed(2))}
   if(link){if(i>0)L[i-1].e=Math.max(L[i-1].s+0.2,Math.min(L[i-1].e,it.s));if(i<L.length-1)L[i+1].s=Math.min(L[i+1].e-0.2,Math.max(L[i+1].s,it.e))}
-  save();render();playing=false;playSeg(true)});
+  save(1);render();playing=false;playSeg(true)});
 $('aTapMode').onclick=()=>tapMode();
 function tapMode(){
   stop();const L=SP.sentences;let i=curIdx(),phase=0;const LAT=0.25;
@@ -443,11 +452,11 @@ $('editBtn').onclick=()=>{const it=cur();sheet(`<h2>編輯這句的文字</h2>
   if(i>=L.length-1)$('eMerge').disabled=true;
   $('eMerge').onclick=()=>{const nx=L[i+1];if(!nx)return;stop();
     it.en=(it.en+' '+nx.en).trim();it.zh=[it.zh,nx.zh].filter(Boolean).join('');it.e=nx.e;it.done=it.done&&nx.done;
-    L.splice(i+1,1);fixAnchors(i+1);buildOrder(i);rep=0;save();closeSheet();render();toast('已合併成一張卡。')};
+    L.splice(i+1,1);fixAnchors(i+1);buildOrder(i);rep=0;save(1);closeSheet();render();toast('已合併成一張卡。')};
   $('eDel').onclick=()=>{if(L.length<=1){toast('至少要留一張卡。');return}
     if(!confirm('確定刪除這張卡？\n「'+it.en.slice(0,60)+'」'))return;stop();
-    L.splice(i,1);fixAnchors(i);buildOrder(Math.min(i,L.length-1));rep=0;save();closeSheet();render();toast('已刪除這張卡。')};
-  $('eSave').onclick=()=>{it.en=$('eEn').value.trim()||it.en;it.zh=$('eZh').value.trim();save();closeSheet();render()}})};
+    L.splice(i,1);fixAnchors(i);buildOrder(Math.min(i,L.length-1));rep=0;save(1);closeSheet();render();toast('已刪除這張卡。')};
+  $('eSave').onclick=()=>{it.en=$('eEn').value.trim()||it.en;it.zh=$('eZh').value.trim();save(1);closeSheet();render()}})};
 $('listBtn').onclick=()=>{const L=SP.sentences;sheet(`<h2>句子清單</h2><div class="list" id="lst"></div><button id="lClose">關閉</button>`,()=>{
   const box=$('lst');L.forEach((x,i)=>{const b=document.createElement('button');b.className=(i===curIdx()?'cur ':'')+(x.done?'done':'');
     b.innerHTML='<span class="n"></span><span class="tx"></span>';b.querySelector('.n').textContent=i+1;b.querySelector('.tx').textContent=x.en;
@@ -470,14 +479,14 @@ $('setBtn').onclick=()=>{const segs=(arr,key,fmt)=>arr.map(v=>`<button data-k="$
   $('sExp').onclick=exportOne;
   $('sReset').onclick=()=>{if(confirm('確定清除這段的背完紀錄？')){SP.sentences.forEach(x=>x.done=false);save();render();closeSheet()}};
   $('sRe').onclick=async()=>{if(!confirm('重新切句會蓋掉你手動調整過的切點，確定？'))return;stop();$('sRe').textContent='切句中…';
-    const an=await analyze(await getAudio(SP.id));const b=alignAll(an,SP.sentences.map(x=>x.en),SP.anchors||[]);SP.sentences.forEach((x,i)=>{x.s=b[i][0];x.e=b[i][1]});save();closeSheet();render()};
+    const an=await analyze(await getAudio(SP.id));const b=alignAll(an,SP.sentences.map(x=>x.en),SP.anchors||[]);SP.sentences.forEach((x,i)=>{x.s=b[i][0];x.e=b[i][1]});save(1);closeSheet();render()};
   $('sDel').onclick=async()=>{if(!confirm(`確定刪除「${SP.title}」？音檔和紀錄都會刪掉。`))return;stop();await delSpeech(SP.id);SP=null;closeSheet();renderLib();show('vLib')};
   $('sClose').onclick=closeSheet})};
 
 /* ---------- sheet / toast ---------- */
 function sheet(html,init){$('sheet').innerHTML=html;$('modal').classList.remove('hide');init&&init()}
 let tapActive=false;
-function closeSheet(){$('modal').classList.add('hide');$('sheet').innerHTML='';if(tapActive){tapActive=false;try{audio.pause()}catch(e){};cancelAnimationFrame(raf);save();buildOrder(curIdx());render()}}
+function closeSheet(){$('modal').classList.add('hide');$('sheet').innerHTML='';if(tapActive){tapActive=false;try{audio.pause()}catch(e){};cancelAnimationFrame(raf);save(1);buildOrder(curIdx());render()}}
 $('modal').onclick=e=>{if(e.target===$('modal'))closeSheet()};
 function toast(t){const d=document.createElement('div');d.textContent=t;d.style.cssText='position:fixed;left:50%;bottom:calc(24px + env(safe-area-inset-bottom));transform:translateX(-50%);background:#1d2a24;color:#fff;padding:12px 18px;border-radius:14px;font-size:16px;max-width:90vw;z-index:20;text-align:center';document.body.appendChild(d);setTimeout(()=>d.remove(),4200)}
 
@@ -489,11 +498,11 @@ async function downloadSpeeches(list,name){
   const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;document.body.appendChild(a);a.click();a.remove();
   setTimeout(()=>URL.revokeObjectURL(a.href),60000);
 }
+function safeName(t){return (t.replace(/[^\p{L}\p{N} ._-]+/gu,'_').replace(/_+/g,'_').replace(/^[_ ]+|[_ ]+$/g,'').slice(0,60)||'演講')+'_跟讀演講庫匯入檔.json'}
 async function exportOne(){
   const sp=(await getAll()).find(x=>x.id===SP.id);if(!sp)return;
   $('sExp').textContent='打包中…';
-  const safe=sp.title.replace(/[^\p{L}\p{N} ._-]+/gu,'_').replace(/_+/g,'_').replace(/^[_ ]+|[_ ]+$/g,'').slice(0,60)||'演講';
-  await downloadSpeeches([sp],safe+'_跟讀演講庫匯入檔.json');
+  await downloadSpeeches([sp],safeName(sp.title));
   closeSheet();toast('已匯出。把這個檔案放回 Google Drive，其他裝置匯入後就會是你調整過的版本。');
 }
 async function exportAll(){
