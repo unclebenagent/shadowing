@@ -86,7 +86,7 @@ h2{font-size:19px;margin:4px 0}
     <button class="icon" id="libMenu" aria-label="匯入與備份">⋯</button></div>
   <div id="libList" style="display:flex;flex-direction:column;gap:12px"></div>
   <button class="pri" id="addBtn" style="padding:18px;font-size:19px">＋ 新增一段演講</button>
-  <div class="mut" style="text-align:center;margin-top:6px">版本 2026-12-09f・後面句子可一起移動</div>
+  <div class="mut" style="text-align:center;margin-top:6px">版本 2026-12-09g・邊聽邊點</div>
 </section>
 
 <!-- 新增 -->
@@ -143,6 +143,9 @@ h2{font-size:19px;margin:4px 0}
     <label class="chk"><input type="checkbox" id="aLink" checked> 前後句的切點一起移動</label>
     <label class="chk"><input type="checkbox" id="aAfter"> 整句移動時，後面所有句子也跟著移（整段都錯開時用）</label>
     <div class="row"><button class="pri" id="aTry">試聽這句</button><button id="aTail">只聽結尾 1 秒</button></div>
+    <hr style="border:0;border-top:1px solid var(--line);width:100%">
+    <div class="mut">很多句都切錯時，用「邊聽邊點」：聲音會連續播放，你每聽到一句開始就按一下。</div>
+    <button class="pri" id="aTapMode" style="padding:16px;font-size:18px">🎯 從這句開始「邊聽邊點」</button>
   </div>
 </section>
 
@@ -394,6 +397,38 @@ document.querySelectorAll('[data-shift]').forEach(bt=>bt.onclick=()=>{
   if($('aAfter').checked)for(let k=i+1;k<L.length;k++){L[k].s=Math.max(0,+(L[k].s+d).toFixed(2));L[k].e=Math.min(max,+(L[k].e+d).toFixed(2))}
   if(link){if(i>0)L[i-1].e=Math.max(L[i-1].s+0.2,Math.min(L[i-1].e,it.s));if(i<L.length-1)L[i+1].s=Math.min(L[i+1].e-0.2,Math.max(L[i+1].s,it.e))}
   save();render();playing=false;playSeg(true)});
+$('aTapMode').onclick=()=>tapMode();
+function tapMode(){
+  stop();const L=SP.sentences;let i=curIdx(),phase=0;const LAT=0.25;
+  sheet(`<h2>🎯 邊聽邊點</h2>
+  <div class="mut">聲音從這句前 2 秒開始連續播放。聽到大字那句「一開口」就按綠色大按鈕。按錯了按「剛剛按錯，重按」，會倒回去讓你再按一次。</div>
+  <div class="mut" id="tPos"></div>
+  <div class="en" id="tNow" lang="en" style="font-size:24px"></div>
+  <div class="mut" id="tNext" lang="en"></div>
+  <button class="pri" id="tTap" style="padding:30px 12px;font-size:22px;border-radius:20px"></button>
+  <div class="row"><button id="tUndo" style="flex:1">↶ 剛剛按錯，重按</button><button id="tBack" style="flex:1">⟲ 倒退 3 秒</button><button id="tPause" style="flex:1">❚❚ 暫停</button></div>
+  <button id="tDone">✓ 完成（目前這句在這裡結束）</button>`,()=>{
+    tapActive=true;
+    const upd=()=>{const cur=L[i],nx=L[i+1];
+      $('tPos').textContent=`第 ${i+1} / ${L.length} 句`;
+      if(phase===0){$('tNow').textContent=cur.en;$('tNext').textContent='';$('tTap').textContent=`第 ${i+1} 句開始了`}
+      else{$('tNow').textContent=nx?nx.en:'（已經是最後一句，聽完按「完成」）';$('tNext').textContent='正在播：'+cur.en;$('tTap').textContent=nx?`第 ${i+2} 句開始了`:'—';$('tTap').disabled=!nx}};
+    upd();
+    audio.playbackRate=S.rate;try{audio.currentTime=Math.max(0,L[i].s-2)}catch(e){}
+    const p=audio.play();if(p&&p.catch)p.catch(()=>{$('tPause').textContent='▶ 繼續'});
+    const now=()=>Math.max(0,audio.currentTime-LAT*S.rate);
+    $('tTap').onclick=()=>{const t=+now().toFixed(2);
+      if(phase===0){L[i].s=t;phase=1}
+      else{if(i>=L.length-1)return;L[i].e=Math.max(L[i].s+0.2,+(t-0.05).toFixed(2));i++;L[i].s=t;if(L[i].e<=t+0.2)L[i].e=+(t+0.2).toFixed(2)}
+      SP.pos=i;save();upd()};
+    $('tUndo').onclick=()=>{if(phase===1&&i>curIdx()){i--}else{phase=0}
+      try{audio.currentTime=Math.max(0,(phase===0?L[i].s:L[i+1]?L[i+1].s:L[i].s)-2.5)}catch(e){};if(audio.paused){audio.play();$('tPause').textContent='❚❚ 暫停'}upd()};
+    $('tBack').onclick=()=>{try{audio.currentTime=Math.max(0,audio.currentTime-3)}catch(e){}};
+    $('tPause').onclick=()=>{if(audio.paused){audio.play();$('tPause').textContent='❚❚ 暫停'}else{audio.pause();$('tPause').textContent='▶ 繼續'}};
+    $('tDone').onclick=()=>{if(phase===1)L[i].e=Math.max(L[i].s+0.2,+(audio.currentTime+0.1).toFixed(2));
+      oi=Math.max(0,order.indexOf(i));closeSheet();toast('已更新切點。記得用 ⚙「匯出這段演講」備份到 Google Drive。')};
+  });
+}
 $('aTry').onclick=()=>{playing=false;render();playSeg(true)};
 $('aTail').onclick=()=>{playing=false;render();playSeg(true,true)};
 $('editBtn').onclick=()=>{const it=cur();sheet(`<h2>編輯這句的文字</h2>
@@ -441,7 +476,8 @@ $('setBtn').onclick=()=>{const segs=(arr,key,fmt)=>arr.map(v=>`<button data-k="$
 
 /* ---------- sheet / toast ---------- */
 function sheet(html,init){$('sheet').innerHTML=html;$('modal').classList.remove('hide');init&&init()}
-function closeSheet(){$('modal').classList.add('hide');$('sheet').innerHTML=''}
+let tapActive=false;
+function closeSheet(){$('modal').classList.add('hide');$('sheet').innerHTML='';if(tapActive){tapActive=false;try{audio.pause()}catch(e){};cancelAnimationFrame(raf);save();buildOrder(curIdx());render()}}
 $('modal').onclick=e=>{if(e.target===$('modal'))closeSheet()};
 function toast(t){const d=document.createElement('div');d.textContent=t;d.style.cssText='position:fixed;left:50%;bottom:calc(24px + env(safe-area-inset-bottom));transform:translateX(-50%);background:#1d2a24;color:#fff;padding:12px 18px;border-radius:14px;font-size:16px;max-width:90vw;z-index:20;text-align:center';document.body.appendChild(d);setTimeout(()=>d.remove(),4200)}
 
