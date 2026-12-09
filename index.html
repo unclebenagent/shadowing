@@ -86,7 +86,7 @@ h2{font-size:19px;margin:4px 0}
     <button class="icon" id="libMenu" aria-label="匯入與備份">⋯</button></div>
   <div id="libList" style="display:flex;flex-direction:column;gap:12px"></div>
   <button class="pri" id="addBtn" style="padding:18px;font-size:19px">＋ 新增一段演講</button>
-  <div class="mut" style="text-align:center;margin-top:6px">版本 2026-12-09b・Google Drive 匯入</div>
+  <div class="mut" style="text-align:center;margin-top:6px">版本 2026-12-09c・可匯出單段演講</div>
 </section>
 
 <!-- 新增 -->
@@ -404,6 +404,7 @@ $('setBtn').onclick=()=>{const segs=(arr,key,fmt)=>arr.map(v=>`<button data-k="$
   <div class="field"><label>再多加</label><div class="seg">${segs([0,0.5,1,2],'gapAdd',v=>v+' 秒')}</div></div>
   <label class="chk"><input type="checkbox" id="sUndone" ${S.undone?'checked':''}> 只練還沒背完的句子</label>
   <hr style="border:0;border-top:1px solid var(--line);width:100%">
+  <button class="pri" id="sExp">匯出這段演講（含你調整過的切點和文字）</button>
   <button id="sRe">重新自動切句（會蓋掉手動調整）</button>
   <button id="sReset">清除這段的「背完」紀錄</button>
   <button id="sDel" style="color:var(--red)">刪除這段演講</button>
@@ -411,6 +412,7 @@ $('setBtn').onclick=()=>{const segs=(arr,key,fmt)=>arr.map(v=>`<button data-k="$
   document.querySelectorAll('#sheet [data-k]').forEach(b=>b.onclick=()=>{S[b.dataset.k]=+b.dataset.v;saveS();
     b.parentNode.querySelectorAll('button').forEach(x=>x.classList.toggle('on',x===b))});
   $('sUndone').onchange=e=>{S.undone=e.target.checked;saveS();const i=curIdx();buildOrder(i);render()};
+  $('sExp').onclick=exportOne;
   $('sReset').onclick=()=>{if(confirm('確定清除這段的背完紀錄？')){SP.sentences.forEach(x=>x.done=false);save();render();closeSheet()}};
   $('sRe').onclick=async()=>{if(!confirm('重新切句會蓋掉你手動調整過的切點，確定？'))return;stop();$('sRe').textContent='切句中…';
     const an=await analyze(await getAudio(SP.id));const b=alignAll(an,SP.sentences.map(x=>x.en),SP.anchors||[]);SP.sentences.forEach((x,i)=>{x.s=b[i][0];x.e=b[i][1]});save();closeSheet();render()};
@@ -425,6 +427,19 @@ function toast(t){const d=document.createElement('div');d.textContent=t;d.style.
 
 /* ---------- backup ---------- */
 const b64=blob=>new Promise(ok=>{const r=new FileReader();r.onload=()=>ok(r.result);r.readAsDataURL(blob)});
+async function downloadSpeeches(list,name){
+  const out=[];for(const sp of list){const a=await getAudio(sp.id);out.push({...sp,audio:a?await b64(a):null})}
+  const blob=new Blob([JSON.stringify({app:'shadowlib',v:1,speeches:out})],{type:'application/json'});
+  const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;document.body.appendChild(a);a.click();a.remove();
+  setTimeout(()=>URL.revokeObjectURL(a.href),60000);
+}
+async function exportOne(){
+  const sp=(await getAll()).find(x=>x.id===SP.id);if(!sp)return;
+  $('sExp').textContent='打包中…';
+  const safe=sp.title.replace(/[^\p{L}\p{N} ._-]+/gu,'_').replace(/_+/g,'_').replace(/^[_ ]+|[_ ]+$/g,'').slice(0,60)||'演講';
+  await downloadSpeeches([sp],safe+'_跟讀演講庫匯入檔.json');
+  closeSheet();toast('已匯出。把這個檔案放回 Google Drive，其他裝置匯入後就會是你調整過的版本。');
+}
 async function exportAll(){
   const list=await getAll();if(!list.length){toast('還沒有任何演講可以匯出。');return}
   $('mExp').textContent='打包中…';const out=[];
