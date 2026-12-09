@@ -86,7 +86,7 @@ h2{font-size:19px;margin:4px 0}
     <button class="icon" id="libMenu" aria-label="匯入與備份">⋯</button></div>
   <div id="libList" style="display:flex;flex-direction:column;gap:12px"></div>
   <button class="pri" id="addBtn" style="padding:18px;font-size:19px">＋ 新增一段演講</button>
-  <div class="mut" style="text-align:center;margin-top:6px">版本 2026-12-09c・可匯出單段演講</div>
+  <div class="mut" style="text-align:center;margin-top:6px">版本 2026-12-09d・可刪除、合併字卡</div>
 </section>
 
 <!-- 新增 -->
@@ -329,7 +329,8 @@ function buildOrder(keepIdx){
   if(!order.length)order=SP.sentences.map((_,i)=>i);
   oi=Math.max(0,order.indexOf(keepIdx));if(order.indexOf(keepIdx)<0){oi=order.findIndex(i=>i>keepIdx);if(oi<0)oi=0}
 }
-const curIdx=()=>order[oi];const cur=()=>SP.sentences[curIdx()];
+const curIdx=()=>order[oi];
+function fixAnchors(i){if(!SP.anchors)return;SP.anchors=SP.anchors.map(x=>x.i>i?{...x,i:x.i-1}:x).filter((x,k,arr)=>k===0||x.i!==arr[k-1].i)}const cur=()=>SP.sentences[curIdx()];
 function save(){SP.updated=Date.now();SP.pos=curIdx();putSpeech(SP)}
 function render(){
   const it=cur(),i=curIdx(),n=SP.sentences.length;
@@ -390,8 +391,19 @@ $('aTail').onclick=()=>{playing=false;render();playSeg(true,true)};
 $('editBtn').onclick=()=>{const it=cur();sheet(`<h2>編輯這句的文字</h2>
   <div class="field"><label>英文</label><textarea id="eEn" style="min-height:110px"></textarea></div>
   <div class="field"><label>中文</label><textarea id="eZh" style="min-height:80px"></textarea></div>
-  <div class="row"><button class="pri" id="eSave" style="flex:1">儲存</button><button id="eCancel" style="flex:1">取消</button></div>`,()=>{
+  <div class="row"><button class="pri" id="eSave" style="flex:1">儲存</button><button id="eCancel" style="flex:1">取消</button></div>
+  <hr style="border:0;border-top:1px solid var(--line);width:100%">
+  <button id="eMerge">和下一句合併成一張卡</button>
+  <button id="eDel" style="color:var(--red)">刪除這張卡</button>`,()=>{
   $('eEn').value=it.en;$('eZh').value=it.zh;$('eCancel').onclick=closeSheet;
+  const i=curIdx(),L=SP.sentences;
+  if(i>=L.length-1)$('eMerge').disabled=true;
+  $('eMerge').onclick=()=>{const nx=L[i+1];if(!nx)return;stop();
+    it.en=(it.en+' '+nx.en).trim();it.zh=[it.zh,nx.zh].filter(Boolean).join('');it.e=nx.e;it.done=it.done&&nx.done;
+    L.splice(i+1,1);fixAnchors(i+1);buildOrder(i);rep=0;save();closeSheet();render();toast('已合併成一張卡。')};
+  $('eDel').onclick=()=>{if(L.length<=1){toast('至少要留一張卡。');return}
+    if(!confirm('確定刪除這張卡？\n「'+it.en.slice(0,60)+'」'))return;stop();
+    L.splice(i,1);fixAnchors(i);buildOrder(Math.min(i,L.length-1));rep=0;save();closeSheet();render();toast('已刪除這張卡。')};
   $('eSave').onclick=()=>{it.en=$('eEn').value.trim()||it.en;it.zh=$('eZh').value.trim();save();closeSheet();render()}})};
 $('listBtn').onclick=()=>{const L=SP.sentences;sheet(`<h2>句子清單</h2><div class="list" id="lst"></div><button id="lClose">關閉</button>`,()=>{
   const box=$('lst');L.forEach((x,i)=>{const b=document.createElement('button');b.className=(i===curIdx()?'cur ':'')+(x.done?'done':'');
